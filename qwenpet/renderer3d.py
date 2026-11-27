@@ -46,7 +46,7 @@ class True3DRenderer:
 
     def __init__(self, size_px: int):
         self.out_size = int(size_px)
-        self.size = min(self.out_size, 196)
+        self.size = min(self.out_size, 210)
         with open(os.path.join(ASSET_DIR, "meta.json"), encoding="utf-8") as f:
             meta = json.load(f)
 
@@ -62,6 +62,14 @@ class True3DRenderer:
             "side_right": self._load_view("side", 90.0, meta["views"]["side"], flip=True),
             "back": self._load_view("back", 180.0, meta["views"]["back"], flip=False),
         }
+        self.poses: dict[str, LayeredView] = {}
+        for pname, pmeta in meta.get("poses", {}).items():
+            if os.path.exists(os.path.join(ASSET_DIR, f"{pname}.png")):
+                self.poses[pname] = self._load_view(pname, 0.0, pmeta, flip=False)
+                if pname == "dance":
+                    self.poses["dance_flip"] = self._load_view(pname, 0.0, pmeta, flip=True)
+                elif pname == "peek":
+                    self.poses["peek_right"] = self._load_view(pname, 0.0, pmeta, flip=True)
         # 眼周纯肤色（来自正面鼻梁采样，保证眨眼上眼睑与脸部无缝融合）
         skin_rgb = meta["views"]["front"].get("skin_rgb", [253.0, 248.0, 246.0])
         self.eye_skin_rgb = np.array(skin_rgb, dtype=np.float32)
@@ -177,6 +185,7 @@ class True3DRenderer:
         walk_phase: float = 0.0,
         eye_x: float = 0.0,
         eye_y: float = 0.0,
+        is_peek: bool = False,
     ) -> np.ndarray:
         S = self.size
         sin_y = math.sin(math.radians(d_yaw_deg))
@@ -240,15 +249,20 @@ class True3DRenderer:
             hw = view.hair_w[syi, sxi]
             sx_m = sx_m - hw * (hair_sway * S * 0.015 + wave * 0.6) * (0.2 + 0.8 * self._drop_base)
 
-        # 眼神追踪（严格限制在虹膜内部，避开上睫毛与下眼眶，防止眼型变形）
+        # 眼神追踪：正常形态保持温和防变形；仅贴墙 peek 放大移动幅度
         if (abs(eye_x) > 0.02 or abs(eye_y) > 0.02) and view.eyes and blink < 0.7:
-            ex_off = eye_x * (S * 0.0045)
-            ey_off = eye_y * (S * 0.0025)
+            if is_peek:
+                ex_off = eye_x * (S * 0.0115)
+                ey_off = eye_y * (S * 0.0065)
+                rx_m, ry_m, y_sh = 0.62, 0.50, 0.14
+            else:
+                ex_off = eye_x * (S * 0.0045)
+                ey_off = eye_y * (S * 0.0025)
+                rx_m, ry_m, y_sh = 0.52, 0.44, 0.10
             for ecx, ecy, erx, ery in view.eyes:
-                # 虹膜中心略偏下（避开粗上睫毛）
-                icy = ecy + ery * 0.10
-                d4 = ((sx_m - ecx) / (erx * 0.52)) ** 4 + ((sy_m - icy) / (ery * 0.44)) ** 4
-                wi = np.exp(-d4 * 2.6) * (1.0 - blink)
+                icy = ecy + ery * y_sh
+                d4 = ((sx_m - ecx) / (erx * rx_m)) ** 4 + ((sy_m - icy) / (ery * ry_m)) ** 4
+                wi = np.exp(-d4 * 2.5) * (1.0 - blink)
                 sx_m = sx_m - ex_off * wi
                 sy_m = sy_m - ey_off * wi
 
@@ -319,24 +333,11 @@ class True3DRenderer:
         out[:hy1] = self._over(out[:hy1], layer_hat_top)
         return out
 
-    def render(
-        self,
-        yaw: float = 0.0,
-        pitch: float = 0.0,
-        roll: float = 0.0,
-        breath: float = 0.0,
-        hair_sway: float = 0.0,
-        stretch: float = 0.0,
-        blink: float = 0.0,
-        bob: float = 0.0,
-        phase: float = 0.0,
-        blush: float = 0.0,
-        shadow_alpha: float = 1.0,
-        walk_phase: float = 0.0,
-        eye_x: float = 0.0,
-        eye_y: float = 0.0,
-    ) -> Image.Image:
-        y = _norm_angle(yaw)
+    def _render_fg_for_pose(self, y: float, pose: str, common: dict) -> np.ndarray:
+        # 专属动作/表情立绘（eat / happy / drag / sleep / dance / peek / music / note）
+        if pose != "default" and pose in self.poses and abs(y) < 42.0:
+            c = dict(common, is_peek=(pose in ("peek", "peek_right")))
+            return self._render_view(self.poses[pose], d_yaw_deg=y, **c)
 
         if -90.0 <= y <= 0.0:
             v_a, ang_a = self.views["front"], 0.0
@@ -355,9 +356,38 @@ class True3DRenderer:
             v_b, ang_b = self.views["back"], 180.0
             t_raw = (y - 90.0) / 90.0
 
-        # 极窄过渡区 [0.48, 0.52]（约 3.6° 瞬时切换，彻底消除 50/50 模糊重影）
         w_b = _smoothstep((t_raw - 0.48) / 0.04)
         w_a = 1.0 - w_b
+
+        if w_b < 0.01:
+            return self._render_view(v_a, d_yaw_deg=y - ang_a, **common)
+        elif w_a < 0.01:
+            return self._render_view(v_b, d_yaw_deg=y - ang_b, **common)
+        fa = self._render_view(v_a, d_yaw_deg=y - ang_a, **common)
+        fb = self._render_view(v_b, d_yaw_deg=y - ang_b, **common)
+        return fa * w_a + fb * w_b
+
+    def render(
+        self,
+        yaw: float = 0.0,
+        pitch: float = 0.0,
+        roll: float = 0.0,
+        breath: float = 0.0,
+        hair_sway: float = 0.0,
+        stretch: float = 0.0,
+        blink: float = 0.0,
+        bob: float = 0.0,
+        phase: float = 0.0,
+        blush: float = 0.0,
+        shadow_alpha: float = 1.0,
+        walk_phase: float = 0.0,
+        eye_x: float = 0.0,
+        eye_y: float = 0.0,
+        pose: str = "default",
+        prev_pose: str = "default",
+        pose_blend: float = 1.0,
+    ) -> Image.Image:
+        y = _norm_angle(yaw)
 
         common = dict(
             pitch_deg=pitch, roll_deg=roll, breath=breath,
@@ -366,14 +396,13 @@ class True3DRenderer:
             eye_x=eye_x, eye_y=eye_y,
         )
 
-        if w_b < 0.01:
-            fg = self._render_view(v_a, d_yaw_deg=y - ang_a, **common)
-        elif w_a < 0.01:
-            fg = self._render_view(v_b, d_yaw_deg=y - ang_b, **common)
+        if pose_blend < 0.99 and prev_pose != pose:
+            w = _smoothstep(pose_blend)
+            fg_prev = self._render_fg_for_pose(y, prev_pose, common)
+            fg_curr = self._render_fg_for_pose(y, pose, common)
+            fg = fg_prev * (1.0 - w) + fg_curr * w
         else:
-            fa = self._render_view(v_a, d_yaw_deg=y - ang_a, **common)
-            fb = self._render_view(v_b, d_yaw_deg=y - ang_b, **common)
-            fg = fa * w_a + fb * w_b
+            fg = self._render_fg_for_pose(y, pose, common)
 
         # 底部柔和地面投影（预乘合成）
         if shadow_alpha > 0.02:

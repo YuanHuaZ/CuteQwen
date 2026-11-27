@@ -19,6 +19,8 @@ from PIL import Image, ImageFilter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHEET = os.path.join(ROOT, "素材", "紫罗兰梦境少女三视图.png")
+ACTION_SHEET = os.path.join(ROOT, "素材", "动作表情图.jpg")
+EXTRA_SHEET = os.path.join(ROOT, "素材", "扩展动作图.jpg")
 OUT_DIR = os.path.join(ROOT, "assets", "pseudo3d")
 
 CANVAS_SIZE = 440
@@ -132,11 +134,73 @@ def find_body_axis_x(rgba: Image.Image, view_name: str) -> float:
     return foot_cx * 0.55 + head_cx * 0.45
 
 
-def place_on_canvas(sprite: Image.Image, view_name: str) -> tuple[Image.Image, dict]:
-    """把抠好的视图缩放到统一高度，并把旋转中轴对齐到画布中心、脚底对齐到 FOOT_Y。"""
-    scale = CHAR_HEIGHT / sprite.height
+def _measure_head_width(rgba: Image.Image) -> float:
+    """测量头部宽度（y 在 18%~36% 高度区间的中位水平跨度），用于统一各动作缩放比例。"""
+    a = np.asarray(rgba)[:, :, 3] > 80
+    h, _ = a.shape
+    widths = []
+    for y in range(int(h * 0.18), int(h * 0.36)):
+        xs = np.where(a[y])[0]
+        if len(xs) > 10:
+            widths.append(float(xs.max() - xs.min()))
+    return float(np.median(widths)) if widths else float(rgba.width) * 0.6
+
+
+def _drop_stray_islands(sprite: Image.Image, zone: str = "top") -> Image.Image:
+    """用连通域去掉顶部或底部边缘混入的相邻行碎块。"""
+    a = np.asarray(sprite)[:, :, 3] > 20
+    h, w = a.shape
+    comp = np.zeros((h, w), dtype=np.int32)
+    cid = 0
+    areas: list[int] = [0]
+    min_ys: list[int] = [0]
+    max_ys: list[int] = [0]
+    for y0 in range(h):
+        for x0 in range(w):
+            if a[y0, x0] and comp[y0, x0] == 0:
+                cid += 1
+                q = deque([(y0, x0)])
+                comp[y0, x0] = cid
+                cnt = 0
+                my, mxy = y0, y0
+                while q:
+                    cy, cx = q.popleft()
+                    cnt += 1
+                    if cy < my:
+                        my = cy
+                    if cy > mxy:
+                        mxy = cy
+                    for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        ny, nx = cy + dy, cx + dx
+                        if 0 <= ny < h and 0 <= nx < w and a[ny, nx] and comp[ny, nx] == 0:
+                            comp[ny, nx] = cid
+                            q.append((ny, nx))
+                areas.append(cnt)
+                min_ys.append(my)
+                max_ys.append(mxy)
+    if cid <= 1:
+        return sprite
+    main_id = int(np.argmax(areas[1:])) + 1
+    main_area = areas[main_id]
+    keep = np.zeros((h, w), dtype=bool)
+    for i in range(1, cid + 1):
+        if zone == "top" and min_ys[i] < int(h * 0.24) and areas[i] < main_area * 0.08:
+            continue
+        if zone == "bottom" and max_ys[i] > int(h * 0.76) and areas[i] < main_area * 0.08:
+            continue
+        keep |= (comp == i)
+    arr = np.asarray(sprite).copy()
+    arr[~keep, 3] = 0
+    out = Image.fromarray(arr, "RGBA")
+    bbox = out.getbbox()
+    return out.crop(bbox) if bbox else out
+
+
+def place_on_canvas(sprite: Image.Image, view_name: str, fixed_scale: float | None = None) -> tuple[Image.Image, dict]:
+    """把抠好的视图按统一缩放比放置到画布中，中轴对齐画布中心、脚底对齐 FOOT_Y。"""
+    scale = fixed_scale if fixed_scale is not None else (CHAR_HEIGHT / sprite.height)
     nw = max(8, int(round(sprite.width * scale)))
-    nh = CHAR_HEIGHT
+    nh = max(8, int(round(sprite.height * scale)))
     resized = sprite.resize((nw, nh), Image.LANCZOS)
 
     axis_x = find_body_axis_x(resized, view_name)
@@ -328,10 +392,13 @@ def main():
         "views": {},
     }
 
+    front_head_w = None
     for name, (x0, x1) in zip(names, runs[:3]):
         crop = sheet.crop((max(0, x0 - 12), 0, min(sheet.width, x1 + 12), sheet.height))
         sprite = cutout_defringe(crop)
         canvas, info = place_on_canvas(sprite, name)
+        if name == "front":
+            front_head_w = _measure_head_width(canvas)
         hair, skin, cloth = compute_masks(canvas)
         depth = build_depth_map(canvas, hair, skin, cloth, name)
 
@@ -349,6 +416,134 @@ def main():
         info.update(eye_info)
         meta["views"][name] = info
         print(f"[{name}] size={sprite.size} -> canvas={canvas.size}, eyes={eye_info.get('has_eyes')}")
+
+    # ---- 提取 5 个动作表情（eat, happy, drag, sleep, dance）----
+    if os.path.exists(ACTION_SHEET):
+        asheet = Image.open(ACTION_SHEET).convert("RGB")
+        aa = np.asarray(asheet)
+        fg = aa.min(axis=2) < 235
+        row_sum = fg.sum(axis=1)
+        ymid = int(np.argmin(row_sum[int(asheet.height * 0.35):int(asheet.height * 0.60)])) + int(asheet.height * 0.35)
+
+        def _row_runs(y0: int, y1: int):
+            col = fg[y0:y1].sum(axis=0) > 4
+            rs, st = [], None
+            for x, v in enumerate(col):
+                if v and st is None:
+                    st = x
+                elif not v and st is not None:
+                    if x - st > 50:
+                        rs.append((st, x))
+                    st = None
+            if st is not None and asheet.width - st > 50:
+                rs.append((st, asheet.width))
+            return rs
+
+        top_runs = _row_runs(0, ymid)
+        bot_runs = _row_runs(ymid + 14, asheet.height)
+        pose_crops = []
+        # 上行往下多留 20px 以完整保留鞋子，下行往上多留 8px 保留帽子
+        top_y1 = min(asheet.height, ymid + 20)
+        bot_y0 = max(0, ymid - 8)
+        if len(top_runs) >= 2:
+            pose_crops.append(("eat", "bottom", (max(0, top_runs[0][0] - 8), 0, min(asheet.width, top_runs[0][1] + 8), top_y1)))
+            pose_crops.append(("happy", "bottom", (max(0, top_runs[1][0] - 8), 0, min(asheet.width, top_runs[1][1] + 8), top_y1)))
+        if len(bot_runs) >= 3:
+            pose_crops.append(("drag", "top", (max(0, bot_runs[0][0] - 8), bot_y0, min(asheet.width, bot_runs[0][1] + 8), asheet.height)))
+            pose_crops.append(("sleep", "top", (max(0, bot_runs[1][0] - 8), bot_y0, min(asheet.width, bot_runs[1][1] + 8), asheet.height)))
+            pose_crops.append(("dance", "top", (max(0, bot_runs[2][0] - 8), bot_y0, min(asheet.width, bot_runs[2][1] + 8), asheet.height)))
+
+        # 先抠图去碎块，并以直立站姿 sleep 的高度算出整张图统一的缩放比例，保证 5 个动作大小完全一致
+        extracted = {}
+        for pname, zone, box in pose_crops:
+            crop = asheet.crop(box)
+            extracted[pname] = _drop_stray_islands(cutout_defringe(crop), zone=zone)
+
+        # 上行 (eat/happy) 在原画中略小一档，用自身直立高度对齐 CHAR_HEIGHT；下行 (drag/sleep/dance) 用 sleep 高度对齐 CHAR_HEIGHT
+        top_ref_h = max((extracted[k].height for k in ("eat", "happy") if k in extracted), default=CHAR_HEIGHT)
+        bot_ref_h = extracted["sleep"].height if "sleep" in extracted else CHAR_HEIGHT
+        top_scale = CHAR_HEIGHT / max(1, top_ref_h)
+        bot_scale = CHAR_HEIGHT / max(1, bot_ref_h)
+
+        meta["poses"] = {}
+        for pname, sprite in extracted.items():
+            sc = top_scale if pname in ("eat", "happy") else bot_scale
+            canvas, info = place_on_canvas(sprite, "front", fixed_scale=sc)
+            hair, skin, cloth = compute_masks(canvas)
+            canvas.save(os.path.join(OUT_DIR, f"{pname}.png"))
+            masks = np.dstack([
+                (hair.astype(np.uint8) * 255),
+                (skin.astype(np.uint8) * 255),
+                (cloth.astype(np.uint8) * 255),
+            ])
+            Image.fromarray(masks, "RGB").save(os.path.join(OUT_DIR, f"{pname}_mask.png"))
+            # 只有 drag / dance 是睁眼状态，需要保留眼神追踪/眨眼；eat/happy/sleep 原画已是闭眼/笑眼
+            if pname in ("drag", "dance"):
+                info.update(detect_eyes(canvas, skin, "front"))
+            else:
+                info["has_eyes"] = False
+            meta["poses"][pname] = info
+            print(f"[pose:{pname}] size={sprite.size} -> canvas={canvas.size}, eyes={info.get('has_eyes')}")
+
+    # ---- 提取 3 个扩展动作（peek, music, note）----
+    if os.path.exists(EXTRA_SHEET):
+        esheet = Image.open(EXTRA_SHEET).convert("RGB")
+        eruns = split_views(esheet)
+        if len(eruns) >= 3:
+            ext_extracted = {}
+            for ename, (x0, x1) in zip(("peek", "music", "note"), eruns[:3]):
+                crop = esheet.crop((max(0, x0 - 6), 0, min(esheet.width, x1 + 6), esheet.height))
+                ext_extracted[ename] = cutout_defringe(crop)
+            ext_ref_h = ext_extracted["note"].height
+            ext_scale = CHAR_HEIGHT / max(1, ext_ref_h)
+
+            meta.setdefault("poses", {})
+            for ename, sprite in ext_extracted.items():
+                if ename == "peek":
+                    # peek 贴左边缘 x=0 放置，方便贴边时齐平屏幕左侧
+                    nw = max(8, int(round(sprite.width * ext_scale)))
+                    nh = max(8, int(round(sprite.height * ext_scale)))
+                    resized = sprite.resize((nw, nh), Image.LANCZOS)
+                    canvas = Image.new("RGBA", (CANVAS_SIZE, CANVAS_SIZE), (0, 0, 0, 0))
+                    paste_y = FOOT_Y - nh
+                    canvas.paste(resized, (0, paste_y), resized)
+                    info = {"axis_x": nw / 2.0, "top_y": paste_y, "foot_y": FOOT_Y, "char_w": nw, "char_h": nh}
+                else:
+                    canvas, info = place_on_canvas(sprite, "front", fixed_scale=ext_scale)
+
+                hair, skin, cloth = compute_masks(canvas)
+                canvas.save(os.path.join(OUT_DIR, f"{ename}.png"))
+                masks = np.dstack([
+                    (hair.astype(np.uint8) * 255),
+                    (skin.astype(np.uint8) * 255),
+                    (cloth.astype(np.uint8) * 255),
+                ])
+                Image.fromarray(masks, "RGB").save(os.path.join(OUT_DIR, f"{ename}_mask.png"))
+                if ename == "note":
+                    info.update(detect_eyes(canvas, skin, "front"))
+                elif ename == "peek":
+                    # peek 是半边脸，直接在上半区暗色睫毛/瞳仁质心定位那只睁开的眼睛
+                    rgb_p = np.asarray(canvas)[:, :, :3]
+                    al_p = np.asarray(canvas)[:, :, 3] > 200
+                    # 在脸部眼睛高度带 (y 33%~42% 画布高, x 12%~32% 画布宽) 找暗色眼瞳簇
+                    py0, py1 = int(CANVAS_SIZE * 0.33), int(CANVAS_SIZE * 0.41)
+                    px0, px1 = int(CANVAS_SIZE * 0.17), int(CANVAS_SIZE * 0.36)
+                    eye_m = (rgb_p[py0:py1, px0:px1].mean(axis=2) < 135) & al_p[py0:py1, px0:px1]
+                    eys, exs = np.where(eye_m)
+                    if len(exs) > 10:
+                        info["has_eyes"] = True
+                        info["eyes"] = [{
+                            "cx": (px0 + float(exs.mean())) / CANVAS_SIZE,
+                            "cy": (py0 + float(eys.mean())) / CANVAS_SIZE,
+                            "rx": 0.036,
+                            "ry": 0.028,
+                        }]
+                    else:
+                        info["has_eyes"] = False
+                else:
+                    info["has_eyes"] = False
+                meta["poses"][ename] = info
+                print(f"[pose:{ename}] size={sprite.size} -> canvas={canvas.size}, eyes={info.get('has_eyes')}")
 
     with open(os.path.join(OUT_DIR, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)

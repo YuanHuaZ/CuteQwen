@@ -92,6 +92,22 @@ user32.UpdateLayeredWindow.argtypes = [
     ctypes.POINTER(BLENDFUNCTION), wintypes.DWORD,
 ]
 user32.UpdateLayeredWindow.restype = wintypes.BOOL
+user32.SetWindowPos.argtypes = [
+    wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+    ctypes.c_int, ctypes.c_int, wintypes.UINT,
+]
+user32.SetWindowPos.restype = wintypes.BOOL
+
+HWND_TOPMOST = wintypes.HWND(-1)
+HWND_NOTOPMOST = wintypes.HWND(-2)
+SWP_NOMOVE = 0x0002
+SWP_NOSIZE = 0x0001
+SWP_NOACTIVATE = 0x0010
+
+
+def set_topmost(hwnd: int, enabled: bool):
+    z = HWND_TOPMOST if enabled else HWND_NOTOPMOST
+    user32.SetWindowPos(hwnd, z, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
 
 
 def get_hwnd(win: tk.Misc) -> int:

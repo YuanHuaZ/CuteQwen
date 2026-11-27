@@ -42,8 +42,25 @@ def main() -> int:
     print("ok: walk yaw=%.1f pos_x=%.1f" % (pet.yaw, pet.pos_x))
 
     pet.pet_head()
-    pump(pet, 0.5)
-    print("ok: happy blush=%.2f" % pet.blush)
+    pump(pet, 0.4)
+    print("ok: happy blush=%.2f particles=%d" % (pet.blush, len(pet.particles.items)))
+
+    pet.do_dance()
+    pump(pet, 0.4)
+    print("ok: dance")
+
+    pet.feed_snack()
+    pump(pet, 0.4)
+    print("ok: feed affection=%d" % pet.affection)
+
+    pet.show_sys_status()
+    pump(pet, 0.3)
+    print("ok: sys_status")
+
+    pet.toggle_focus_timer()
+    pump(pet, 0.3)
+    pet.toggle_focus_timer()
+    print("ok: focus_timer")
 
     pet.go_sleep()
     pump(pet, 0.4)
