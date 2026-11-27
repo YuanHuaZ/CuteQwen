@@ -6,3 +6,7 @@ debug.log
 
 # 自检 / 迭代用的临时截图
 assets/_*.png
+
+# PyInstaller 临时构建产物
+build/
+*.spec

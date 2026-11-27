@@ -13,6 +13,7 @@ import json
 import math
 import os
 import random
+import sys
 import time
 import tkinter as tk
 from tkinter import messagebox
@@ -24,7 +25,10 @@ from .note_win import StickyNoteWindow
 from .renderer3d import True3DRenderer
 from .sysinfo import AudioPeakMonitor, SystemMonitor, get_win_sys_status
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if getattr(sys, "frozen", False):
+    ROOT = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(ROOT, "config.json")
 
 SIZES = {"小": 240, "中": 320, "大": 420}
