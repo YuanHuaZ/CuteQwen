@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
-"""自检：真的把窗口开起来跑几秒，并截一张图，用来确认透明色键、气泡和尺寸都正常。
+"""自检：启动伪 3D 桌宠跑一遍所有状态（待机、转圈、散步、摸摸头、睡觉、气泡），确认无异常。
 
     python -m qwenpet.selftest
-输出 assets/_selftest.png（若系统允许截屏）。
 """
 
 from __future__ import annotations
@@ -18,7 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "assets", "_selftest.png")
 
 
-def pump(pet, seconds):
+def pump(pet: Pet, seconds: float):
     end = time.time() + seconds
     while time.time() < end:
         pet.root.update_idletasks()
@@ -26,33 +25,52 @@ def pump(pet, seconds):
         time.sleep(0.02)
 
 
-def main():
+def main() -> int:
     enable_dpi_awareness()
     pet = Pet()
-    pet.root.geometry(f"{pet.size_px}x{pet.size_px}+120+120")
+    pet.pos_x = 180.0
+    pet.pos_y = 180.0
+    pump(pet, 0.4)
+    print("init ok, size:", pet.size_px)
+
+    pet.do_spin()
+    pump(pet, 0.9)
+    print("ok: spin yaw=%.1f" % pet.yaw)
+
+    pet.go_walk()
     pump(pet, 0.6)
-    print("frame:", pet.label.cget("image")[:40] if pet.label.cget("image") else "(none)")
+    print("ok: walk yaw=%.1f pos_x=%.1f" % (pet.yaw, pet.pos_x))
 
-    # 依次切几个状态，确认不炸
-    for st, wait in (("walk", 0.5), ("happy", 0.5), ("wave", 0.4), ("sleep", 0.4), ("land", 0.3)):
-        pet.set_state(st)
-        pump(pet, wait)
-        print("ok:", st)
+    pet.pet_head()
+    pump(pet, 0.5)
+    print("ok: happy blush=%.2f" % pet.blush)
 
-    pet.set_state("idle")
-    pet.say("自检通过，我在右下角待机～")
-    pump(pet, 0.8)
+    pet.go_sleep()
+    pump(pet, 0.4)
+    print("ok: sleep")
+
+    pet.wake()
+    pet.say("真·3D 桌宠自检通过～")
+    # 测试弹出自定义右键菜单
+    class _E:
+        x_root = int(pet.pos_x + pet.size_px * 0.72)
+        y_root = int(pet.pos_y + pet.size_px * 0.25)
+    pet.on_menu(_E())
+    pump(pet, 0.5)
 
     w = pet.size_px
-    x, y = pet.root.winfo_x(), pet.root.winfo_y()
+    x, y = int(pet.pos_x), int(pet.pos_y)
     try:
-        img = ImageGrab.grab(bbox=(x - 60, y - 110, x + w + 60, y + w + 20))
+        img = ImageGrab.grab(bbox=(max(0, x - 40), max(0, y - 90), x + w + 220, y + w + 80))
         img.save(OUT)
         print("screenshot ->", OUT)
-    except Exception as e:  # 沙箱里可能拿不到屏幕
-        print("screenshot failed:", e)
+    except Exception as e:
+        print("screenshot skipped:", e)
 
     pet.save_cfg()
+    pet.menu.close()
+    pet.bubble.close()
+    pet.surface.close()
     pet.root.destroy()
     return 0
 
