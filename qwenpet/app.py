@@ -148,6 +148,7 @@ class Pet:
         self.topmost = bool(self.cfg.get("topmost", True))
         self.hourly_chime = bool(self.cfg.get("hourly_chime", True))
         self.edge_dock_enabled = bool(self.cfg.get("edge_dock_enabled", True))
+        self.auto_walk = bool(self.cfg.get("auto_walk", True))
         self.music_sync = bool(self.cfg.get("music_sync", True))
         self.affection = int(self.cfg.get("affection", 0))
         self.focus_minutes = int(self.cfg.get("focus_minutes", 25))
@@ -268,6 +269,7 @@ class Pet:
             self.cfg["topmost"] = self.topmost
             self.cfg["hourly_chime"] = self.hourly_chime
             self.cfg["edge_dock_enabled"] = self.edge_dock_enabled
+            self.cfg["auto_walk"] = self.auto_walk
             self.cfg["music_sync"] = self.music_sync
             self.cfg["affection"] = self.affection
             self.cfg["focus_minutes"] = self.focus_minutes
@@ -307,6 +309,10 @@ class Pet:
         self.edge_dock_enabled = not self.edge_dock_enabled
         if not self.edge_dock_enabled:
             self.edge_dock = None
+        self.save_cfg()
+
+    def toggle_auto_walk(self):
+        self.auto_walk = not self.auto_walk
         self.save_cfg()
 
     def toggle_music_sync(self):
@@ -394,9 +400,9 @@ class Pet:
             pass
         if was_drag:
             sw = self.root.winfo_screenwidth()
-            if self.edge_dock_enabled and self.pos_x <= 12:
+            if self.edge_dock_enabled and self.pos_x <= 4:
                 self.edge_dock = "left"
-            elif self.edge_dock_enabled and self.pos_x >= sw - self.size_px - 12:
+            elif self.edge_dock_enabled and self.pos_x >= sw - self.size_px - 4:
                 self.edge_dock = "right"
             else:
                 self.edge_dock = None
@@ -474,6 +480,7 @@ class Pet:
             {"label": "看看电脑状态", "command": self.show_sys_status},
             {"kind": "sep"},
             {"kind": "toggle", "label": "视线跟随鼠标", "checked": self.follow_mouse, "command": self.toggle_follow},
+            {"kind": "toggle", "label": "随机自由活动", "checked": self.auto_walk, "command": self.toggle_auto_walk},
             {"kind": "toggle", "label": "听歌律动", "checked": self.music_sync, "command": self.toggle_music_sync},
             {"kind": "toggle", "label": "贴边探头隐藏", "checked": self.edge_dock_enabled, "command": self.toggle_edge_dock},
             {"kind": "toggle", "label": "窗口始终置顶", "checked": self.topmost, "command": self.toggle_topmost},
@@ -638,7 +645,7 @@ class Pet:
             )
             if now - self.last_interact > 180.0 and self.focus_end <= now:
                 self.go_sleep()
-            elif now >= self.next_auto_action and is_normal:
+            elif now >= self.next_auto_action and is_normal and self.auto_walk:
                 self.next_auto_action = now + random.uniform(10.0, 18.0)
                 act = random.choice(("walk", "spin", "idle", "idle"))
                 if act == "walk":
