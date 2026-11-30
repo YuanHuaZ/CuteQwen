@@ -57,7 +57,8 @@ class True3DRenderer:
         csize = meta["canvas_size"]
         self.foot_y = (meta["foot_y"] / csize) * self.size
         self.char_h = (meta["char_height"] / csize) * self.size
-        self.neck_y = self.foot_y - self.char_h * 0.47
+        # 2.2 头身比下巴/脖子真实位置在底部往上 56.5% 处（之前 0.47 落到了腰部，导致上半身跟着扭）
+        self.neck_y = self.foot_y - self.char_h * 0.565
         self.cx = self.size * 0.5
 
         self.views: dict[str, LayeredView] = {
@@ -81,7 +82,7 @@ class True3DRenderer:
         yy, xx = np.mgrid[0:self.size, 0:self.size].astype(np.float32)
         self.gx = xx
         self.gy = yy
-        t_head = np.clip((self.neck_y - yy) / (self.size * 0.14) + 0.5, 0.0, 1.0)
+        t_head = np.clip((self.neck_y - yy) / (self.size * 0.06) + 0.5, 0.0, 1.0)
         self.head_w = t_head * t_head * (3.0 - 2.0 * t_head)
         t_foot = np.clip((self.foot_y - yy) / max(1.0, self.foot_y), 0.0, 1.0)
         self.anchor_w = t_foot ** 1.4
@@ -190,12 +191,14 @@ class True3DRenderer:
         eye_x: float = 0.0,
         eye_y: float = 0.0,
         is_peek: bool = False,
+        head_only: bool = False,
     ) -> np.ndarray:
         S = self.size
         sin_y = math.sin(math.radians(d_yaw_deg))
         sin_p = math.sin(math.radians(pitch_deg))
-        # 轻微透视水平收缩（保持原画比例不失真）
-        cos_y = max(0.70, math.cos(math.radians(d_yaw_deg * 0.72)))
+        # head_only 模式（待机跟随鼠标）仅头部轻微收缩/转向，全身转圈/散步时头身完全同步
+        cos_y_raw = max(0.70, math.cos(math.radians(d_yaw_deg * 0.72)))
+        cos_y = (1.0 - (1.0 - cos_y_raw) * self.head_w) if head_only else cos_y_raw
 
         sy_scale = 1.0 + stretch * 0.08
         sx_scale = (1.0 - stretch * 0.05) * cos_y
@@ -219,13 +222,15 @@ class True3DRenderer:
 
         # 1. 后发层（适度反向 2.5D 视差 + 滞后弹簧飘动，避免侧边露底）
         wave = math.sin(phase) * 0.004 * S
-        bh_dx = -sin_y * S * 0.018 + (hair_sway * S * 0.016 + wave) * (0.3 + 0.7 * self._drop_base)
-        bh_dy = sin_p * S * 0.016
+        w_bh = self.head_w if head_only else 1.0
+        bh_dx = -sin_y * S * 0.018 * w_bh + (hair_sway * S * 0.016 + wave) * (0.3 + 0.7 * self._drop_base)
+        bh_dy = sin_p * S * 0.016 * w_bh
         layer_bh = self._sample(view.back_hair, sx_base - bh_dx, sy_base - bh_dy)
 
-        # 2. Live2D 球面五官/圆柱躯干 3D 转向形变（使用预计算曲线）
-        persp_x = 1.0 - 0.14 * sin_y * self._tanh_nx
-        face_shift_x = sin_y * S * (0.018 + 0.044 * self._center_bell) * (0.55 + 0.45 * self.head_w)
+        # 2. Live2D 球面五官 3D 转向形变
+        turn_w = self.head_w if head_only else (0.55 + 0.45 * self.head_w)
+        persp_x = 1.0 - 0.14 * sin_y * self._tanh_nx * turn_w
+        face_shift_x = sin_y * S * (0.014 + 0.036 * self._center_bell) * turn_w
         face_shift_y = -sin_p * S * (0.014 + 0.024 * self._center_bell) * self.head_w
 
         sx_m = self.cx + (sx_base - self.cx) * persp_x - face_shift_x
@@ -390,6 +395,7 @@ class True3DRenderer:
         pose: str = "default",
         prev_pose: str = "default",
         pose_blend: float = 1.0,
+        head_only: bool = False,
     ) -> Image.Image:
         y = _norm_angle(yaw)
 
@@ -397,7 +403,7 @@ class True3DRenderer:
             pitch_deg=pitch, roll_deg=roll, breath=breath,
             hair_sway=hair_sway, stretch=stretch, blink=blink,
             bob=bob, phase=phase, blush=blush, walk_phase=walk_phase,
-            eye_x=eye_x, eye_y=eye_y,
+            eye_x=eye_x, eye_y=eye_y, head_only=head_only,
         )
 
         if pose_blend < 0.99 and prev_pose != pose:

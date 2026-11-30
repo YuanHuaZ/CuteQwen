@@ -57,7 +57,7 @@ def main() -> int:
     pump(pet, 0.3)
     print("ok: sys_status")
 
-    pet.toggle_focus_timer()
+    pet.start_focus_timer(15)
     pump(pet, 0.3)
     pet.toggle_focus_timer()
     print("ok: focus_timer")

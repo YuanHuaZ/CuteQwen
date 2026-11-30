@@ -21,6 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHEET = os.path.join(ROOT, "素材", "紫罗兰梦境少女三视图.png")
 ACTION_SHEET = os.path.join(ROOT, "素材", "动作表情图.jpg")
 EXTRA_SHEET = os.path.join(ROOT, "素材", "扩展动作图.jpg")
+CODING_IMG = os.path.join(ROOT, "素材", "敲代码.jpg")
 OUT_DIR = os.path.join(ROOT, "assets", "pseudo3d")
 
 CANVAS_SIZE = 440
@@ -544,6 +545,23 @@ def main():
                     info["has_eyes"] = False
                 meta["poses"][ename] = info
                 print(f"[pose:{ename}] size={sprite.size} -> canvas={canvas.size}, eyes={info.get('has_eyes')}")
+
+    # ---- 提取敲代码动作（coding）----
+    if os.path.exists(CODING_IMG):
+        cimg = Image.open(CODING_IMG).convert("RGB")
+        sprite = cutout_defringe(cimg)
+        canvas, info = place_on_canvas(sprite, "front")
+        hair, skin, cloth = compute_masks(canvas)
+        canvas.save(os.path.join(OUT_DIR, "coding.png"))
+        masks = np.dstack([
+            (hair.astype(np.uint8) * 255),
+            (skin.astype(np.uint8) * 255),
+            (cloth.astype(np.uint8) * 255),
+        ])
+        Image.fromarray(masks, "RGB").save(os.path.join(OUT_DIR, "coding_mask.png"))
+        info.update(detect_eyes(canvas, skin, "front"))
+        meta.setdefault("poses", {})["coding"] = info
+        print(f"[pose:coding] size={sprite.size} -> canvas={canvas.size}, eyes={info.get('has_eyes')}")
 
     with open(os.path.join(OUT_DIR, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)

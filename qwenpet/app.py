@@ -18,12 +18,15 @@ import time
 import tkinter as tk
 from tkinter import messagebox
 
+from PIL import Image, ImageDraw
+
 from .effects import ParticleSystem
-from .layered_win import LayeredSurface, get_dpi_scale, render_speech_bubble, set_topmost
+from .layered_win import LayeredSurface, _load_cjk_font, get_dpi_scale, render_speech_bubble, set_topmost
 from .menu_win import LayeredContextMenu
 from .note_win import StickyNoteWindow
 from .renderer3d import True3DRenderer
 from .sysinfo import AudioPeakMonitor, SystemMonitor, get_win_sys_status
+from .timer_win import FocusTimerDialog
 
 if getattr(sys, "frozen", False):
     ROOT = os.path.dirname(os.path.abspath(sys.executable))
@@ -47,6 +50,22 @@ LINES = [
     "你好呀，我是千问。",
     "刚刚那下点得我有点痒。",
     "把鼠标移到旁边，我会跟着看你哦。",
+    "需要我帮你盯着报错信息吗？虽然我也看不懂……",
+    "写完这一段就奖励自己一口小蛋糕吧～",
+    "帽子上的星星宝石今天也在闪闪发光呢。",
+    "拖我去屏幕边缘的话，我会扒着墙偷看你哦。",
+    "放首歌听听吧，我还会戴耳机跟着摇呢！",
+    "记得把重要灵感记在快捷便签里～",
+    "肩膀酸不酸？转转脖子放松一下。",
+    "如果卡住了，先去倒杯温水再回来看看，灵感会自己跑出来的。",
+    "开启番茄钟的话，我会搬出小书桌陪你一起码字！",
+    "紫罗兰花茶的香气，感觉能让思路变清晰呢。",
+    "又在悄悄改需求了吗？辛苦啦～",
+    "Git 提交之前记得先跑一遍测试哦。",
+    "今天的心情也是淡淡的紫罗兰色，温柔又安静。",
+    "别一直盯着屏幕啦，眨眨眼睛～",
+    "偶尔摸摸我的头，我可是会开心很久的。",
+    "风把头发吹乱了……才没有，我随时都很精致！",
 ]
 
 
@@ -131,6 +150,7 @@ class Pet:
         self.edge_dock_enabled = bool(self.cfg.get("edge_dock_enabled", True))
         self.music_sync = bool(self.cfg.get("music_sync", True))
         self.affection = int(self.cfg.get("affection", 0))
+        self.focus_minutes = int(self.cfg.get("focus_minutes", 25))
         self.notes: list[str] = list(self.cfg.get("notes", []))
 
         self.root = tk.Tk()
@@ -149,6 +169,8 @@ class Pet:
 
         self.surface = LayeredSurface(self.root, click_through=False)
         set_topmost(self.surface.hwnd, self.topmost)
+        self.dpi_scale = get_dpi_scale(self.root)
+        self._timer_font = _load_cjk_font(max(12, int(round(12 * self.dpi_scale))))
         self.renderer = True3DRenderer(self.size_px)
         self.particles = ParticleSystem(self.size_px)
         self.bubble = BubbleWindow(self.root)
@@ -157,6 +179,10 @@ class Pet:
             self.root, self.notes,
             on_save=self._on_notes_save,
             on_remind=lambda txt: self.say(f"便签提醒：{txt}", 4500),
+        )
+        self.timer_win = FocusTimerDialog(
+            self.root, self.focus_minutes,
+            on_start=self.start_focus_timer,
         )
         self.sys_mon = SystemMonitor()
         self.audio_mon = AudioPeakMonitor()
@@ -194,6 +220,7 @@ class Pet:
         self.spin_dur = 0.85
         self.dance_t0 = 0.0
         self.dance_base_x = self.pos_x
+        self._last_line = ""
         self._curr_pose = "default"
         self._prev_pose = "default"
         self._pose_blend = 1.0
@@ -243,6 +270,7 @@ class Pet:
             self.cfg["edge_dock_enabled"] = self.edge_dock_enabled
             self.cfg["music_sync"] = self.music_sync
             self.cfg["affection"] = self.affection
+            self.cfg["focus_minutes"] = self.focus_minutes
             self.cfg["notes"] = self.notes
             with open(CONFIG_PATH, "w", encoding="utf-8") as f:
                 json.dump(self.cfg, f, ensure_ascii=False, indent=1)
@@ -316,6 +344,7 @@ class Pet:
 
     def quit(self):
         self.save_cfg()
+        self.timer_win.close()
         self.note_win.close()
         self.menu.close()
         self.bubble.close()
@@ -327,7 +356,6 @@ class Pet:
         self.root.bind("<ButtonPress-1>", self.on_press)
         self.root.bind("<B1-Motion>", self.on_drag)
         self.root.bind("<ButtonRelease-1>", self.on_release)
-        self.root.bind("<Double-Button-1>", self.on_double_click)
         self.root.bind("<Button-3>", self.on_menu)
         self.root.bind("<MouseWheel>", self.on_wheel)
 
@@ -376,9 +404,7 @@ class Pet:
             self.set_state("land", duration=0.35)
             self.save_cfg()
         else:
-            if self._click_job is not None:
-                self.root.after_cancel(self._click_job)
-            self._click_job = self.root.after(210, self.on_single_click)
+            self.on_single_click()
 
     def _pick_line(self) -> str:
         hr = time.localtime().tm_hour
@@ -392,9 +418,12 @@ class Pet:
             pool = LINES + ["夜深了，早点休息不要熬夜哦…", "这么晚还在忙吗？注意护眼早点睡～"]
         else:
             pool = LINES
-        if self.notes and random.random() < 0.25:
+        if self.notes and random.random() < 0.22:
             return f"记得便签：{random.choice(self.notes)}"
-        return random.choice(pool)
+        cands = [ln for ln in pool if ln != self._last_line] or pool
+        chosen = random.choice(cands)
+        self._last_line = chosen
+        return chosen
 
     def on_single_click(self):
         self._click_job = None
@@ -430,13 +459,13 @@ class Pet:
             timer_hint = f"{rem // 60:02d}:{rem % 60:02d}"
             timer_label = "取消专注计时"
         else:
-            timer_hint = "25分"
+            timer_hint = f"{self.focus_minutes}分"
             timer_label = "开启专注番茄钟"
         note_hint = f"{len(self.notes)}条" if self.notes else None
         items = [
             {"label": "转个圈", "hint": "360°", "command": self.do_spin},
             {"label": "跳支舞", "command": self.do_dance},
-            {"label": "摸摸头", "hint": "双击", "command": self.pet_head},
+            {"label": "摸摸头", "command": self.pet_head},
             {"label": "喂小点心", "hint": f"好感 {self.affection}", "command": self.feed_snack},
             {"label": "散散步", "command": self.go_walk},
             {"kind": "sep"},
@@ -512,9 +541,14 @@ class Pet:
             self.focus_end = 0.0
             self.say("已取消专注计时～", 2200)
         else:
-            self.focus_end = time.time() + 25 * 60.0
-            self.particles.emit_stars(5)
-            self.say("25 分钟专注开始！我会安静陪着你～", 3200)
+            self.timer_win.show(int(self.pos_x), int(self.pos_y))
+
+    def start_focus_timer(self, minutes: int):
+        self.focus_minutes = max(1, min(240, int(minutes)))
+        self.focus_end = time.time() + self.focus_minutes * 60.0
+        self.save_cfg()
+        self.particles.emit_stars(5)
+        self.say(f"{self.focus_minutes} 分钟专注开始！我会认真陪你敲代码～", 3200)
 
     def show_sys_status(self):
         self.last_interact = time.time()
@@ -565,7 +599,7 @@ class Pet:
             self.wake()
             self.particles.emit_stars(10)
             self.do_spin()
-            self.say("25 分钟专注完成啦！起来喝口水休息一下吧～", 5000)
+            self.say(f"{self.focus_minutes} 分钟专注完成啦！起来喝口水休息一下吧～", 5000)
 
         # 整点报时与久坐喝水提醒
         if self.hourly_chime and self.state != "sleep":
@@ -596,9 +630,15 @@ class Pet:
                     self._high_cpu_streak = 0
 
         if self.state == "idle":
-            if now - self.last_interact > 180.0:
+            is_normal = (
+                self.edge_dock is None
+                and self.focus_end <= now
+                and not (self.note_win.win is not None and self.note_win.win.winfo_exists())
+                and not (self.music_sync and self.audio_level > 0.022)
+            )
+            if now - self.last_interact > 180.0 and self.focus_end <= now:
                 self.go_sleep()
-            elif now >= self.next_auto_action and self.edge_dock is None:
+            elif now >= self.next_auto_action and is_normal:
                 self.next_auto_action = now + random.uniform(10.0, 18.0)
                 act = random.choice(("walk", "spin", "idle", "idle"))
                 if act == "walk":
@@ -710,10 +750,11 @@ class Pet:
                     mx, my = sw // 2, 0
                 target_x = 0.0 if self.edge_dock == "left" else float(sw - self.size_px)
                 self.pos_x += (target_x - self.pos_x) * min(1.0, dt * 12.0)
-                # 贴墙后身子保持不动，只让眼睛跟随鼠标
-                self.yaw_target = 0.0
-                self.roll_target = 0.0
-                self.pitch_target = 0.0
+                # 贴墙后保留极轻微的呼吸微晃（不转向露出侧面），眼睛继续跟随鼠标
+                music_roll = math.sin(self.phase * 2.6) * min(3.5, self.audio_level * 12.0) if (self.music_sync and self.audio_level > 0.018) else 0.0
+                self.yaw_target = math.sin(self.phase * 0.45) * 0.35
+                self.roll_target = math.sin(self.phase * 0.60) * 0.40 + music_roll
+                self.pitch_target = math.sin(self.phase * 0.55) * 0.35
                 if self.follow_mouse:
                     eye_cx_frac = 0.26 if self.edge_dock == "left" else 0.74
                     cx = self.pos_x + self.size_px * eye_cx_frac
@@ -739,7 +780,16 @@ class Pet:
             else:
                 self.audio_level *= 0.85
 
-            if self.follow_mouse and now > self.manual_yaw_until and self.edge_dock is None:
+            idle_yaw = math.sin(self.phase * 0.45) * 0.9
+            idle_roll = math.sin(self.phase * 0.60) * 0.9
+            idle_pitch = math.sin(self.phase * 0.55) * 0.8
+            music_roll = math.sin(self.phase * 2.6) * min(5.0, self.audio_level * 18.0) if (self.music_sync and self.audio_level > 0.018) else 0.0
+
+            is_focusing = self.focus_end > now
+            is_note_open = self.note_win.win is not None and self.note_win.win.winfo_exists()
+            is_music_active = self.music_sync and self.audio_level > 0.022
+            is_normal_pose = (self.edge_dock is None and not is_focusing and not is_note_open and not is_music_active)
+            if self.follow_mouse and now > self.manual_yaw_until and is_normal_pose:
                 try:
                     mx = self.root.winfo_pointerx()
                     my = self.root.winfo_pointery()
@@ -747,18 +797,17 @@ class Pet:
                     cy = self.pos_y + self.size_px * 0.42
                     dx = (mx - cx) / max(180.0, self.size_px * 1.2)
                     dy = (my - cy) / max(180.0, self.size_px * 1.2)
-                    self.yaw_target = max(-14.0, min(14.0, dx * 14.0))
-                    self.pitch_target = max(-7.0, min(7.0, -dy * 7.0))
-                    music_roll = math.sin(self.phase * 2.6) * min(6.5, self.audio_level * 24.0) if (self.music_sync and self.audio_level > 0.018) else 0.0
-                    self.roll_target = max(-8.0, min(8.0, dx * 2.8 + music_roll))
+                    self.yaw_target = max(-7.0, min(7.0, dx * 6.0 + idle_yaw))
+                    self.pitch_target = max(-5.0, min(5.0, -dy * 4.0 + idle_pitch))
+                    self.roll_target = max(-6.0, min(6.0, dx * 1.8 + idle_roll + music_roll))
                     self.eye_tx = max(-1.0, min(1.0, dx))
                     self.eye_ty = max(-1.0, min(1.0, dy))
                 except Exception:
                     pass
             elif now > self.manual_yaw_until and self.edge_dock is None:
-                self.yaw_target = 0.0
-                self.pitch_target = 0.0
-                self.roll_target = math.sin(self.phase * 2.6) * min(6.5, self.audio_level * 24.0) if (self.music_sync and self.audio_level > 0.018) else 0.0
+                self.yaw_target = idle_yaw
+                self.pitch_target = idle_pitch
+                self.roll_target = idle_roll + music_roll
                 self.eye_tx = 0.0
                 self.eye_ty = 0.0
 
@@ -842,6 +891,8 @@ class Pet:
             pose = "peek" if self.edge_dock == "left" else "peek_right"
         elif is_note_pose:
             pose = "note"
+        elif self.focus_end > now and "coding" in self.renderer.poses:
+            pose = "coding"
         elif is_music_pose:
             pose = "music"
         else:
@@ -855,9 +906,11 @@ class Pet:
                 self.stretch_target = -0.10
         if self._pose_blend < 1.0:
             self._pose_blend = min(1.0, self._pose_blend + dt / 0.18)
+        head_only = self.state in ("idle", "land") and now > self.manual_yaw_until
         self._render_frame(
             blink=blink, shadow_alpha=shadow_alpha, walk_phase=walk_phase,
             pose=self._curr_pose, prev_pose=self._prev_pose, pose_blend=self._pose_blend,
+            head_only=head_only,
         )
         elapsed_ms = (time.perf_counter() - t_render0) * 1000.0
         self.root.after(max(4, 22 - int(elapsed_ms)), self.tick)
@@ -870,6 +923,7 @@ class Pet:
         pose: str = "default",
         prev_pose: str = "default",
         pose_blend: float = 1.0,
+        head_only: bool = False,
     ):
         breath = math.sin(self.phase * (0.55 if self.state == "sleep" else 1.0))
         img = self.renderer.render(
@@ -890,9 +944,38 @@ class Pet:
             pose=pose,
             prev_pose=prev_pose,
             pose_blend=pose_blend,
+            head_only=head_only,
         )
         img = self.particles.draw(img)
+        rem_sec = self.focus_end - time.time()
+        if rem_sec > 0 and self.state != "sleep":
+            img = self._draw_focus_badge(img, int(math.ceil(rem_sec)))
         self.surface.update(img, int(self.pos_x), int(self.pos_y))
+
+    def _draw_focus_badge(self, img: Image.Image, rem_sec: int) -> Image.Image:
+        """在番茄钟专注状态下，在脚下绘制简洁的 MM:SS 倒计时小徽章。"""
+        txt = f"{rem_sec // 60:02d}:{rem_sec % 60:02d}"
+        overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        d = ImageDraw.Draw(overlay)
+        tb = d.textbbox((0, 0), txt, font=self._timer_font)
+        tw, th = tb[2] - tb[0], tb[3] - tb[1]
+        pad_x = max(8, int(round(10 * self.dpi_scale)))
+        pad_y = max(3, int(round(4 * self.dpi_scale)))
+        bw = tw + pad_x * 2
+        bh = th + pad_y * 2
+        cx = img.width // 2
+        x0 = cx - bw // 2
+        y1 = img.height - max(4, int(round(4 * self.dpi_scale)))
+        y0 = y1 - bh
+        d.rounded_rectangle(
+            (x0, y0, x0 + bw, y1),
+            radius=bh // 2,
+            fill=(24, 19, 48, 232),
+            outline=(232, 204, 152, 220),
+            width=max(1, int(round(1.2 * self.dpi_scale))),
+        )
+        d.text((cx - tw // 2 - tb[0], y0 + pad_y - tb[1]), txt, font=self._timer_font, fill=(252, 248, 255, 255))
+        return Image.alpha_composite(img, overlay)
 
 
 def main():
